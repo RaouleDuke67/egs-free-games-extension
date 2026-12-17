@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>EGS Free Games Tracker</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <div class="brand">
+          <div class="brand-badge">EGS</div>
+          <div>
+            <h1 class="brand-title">Free Games Tracker</h1>
+            <div id="lastChecked" class="brand-sub">Проверка…</div>
+          </div>
+        </div>
+        <button id="refreshBtn" class="icon-btn" title="Проверить сейчас">
+          <span class="refresh-icon">↻</span>
+        </button>
+      </header>
+
+      <section class="auto-card">
+        <div class="auto-row">
+          <div class="auto-copy">
+            <div class="auto-title">Автозабор новых игр</div>
+            <div class="auto-desc">
+              По желанию: сам забирает игры за 0 ₽. Если вылезет капча или вход — позовёт тебя.
+            </div>
+          </div>
+          <label class="switch" aria-label="Включить автозабор новых игр">
+            <input id="autoClaimToggle" type="checkbox" />
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div id="claimAllRow" class="auto-actions hidden">
+          <button id="claimAllBtn" class="btn btn-primary btn-full">
+            Забрать все новые (<span id="unclaimedCount">0</span>)
+          </button>
+        </div>
+      </section>
+
+      <section id="statusBanner" class="status-banner hidden">
+        <div class="status-text">
+          <div id="statusTitle" class="status-title"></div>
+          <div id="statusDesc" class="status-desc"></div>
+        </div>
+        <div class="status-actions">
+          <button id="focusTabBtn" class="btn btn-small btn-secondary">Вкладка</button>
+          <button id="stopClaimBtn" class="btn btn-small btn-danger">Стоп</button>
+        </div>
+      </section>
+
+      <section id="errorBanner" class="error-banner hidden"></section>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="games" role="tab">Раздачи</button>
+        <button class="tab" data-tab="settings" role="tab">Настройки и журнал</button>
+      </nav>
+
+      <main id="tabGames" class="tab-panel">
+        <div class="section-head">
+          <h2>Бесплатно сейчас</h2>
+          <span id="activeCounter" class="pill">0</span>
+        </div>
+        <div id="activeList" class="game-list"></div>
+
+        <div class="section-head upcoming-head">
+          <h2>Скоро бесплатно</h2>
+          <span id="upcomingCounter" class="pill">0</span>
+        </div>
+        <div id="upcomingList" class="game-list"></div>
+      </main>
+
+      <main id="tabSettings" class="tab-panel hidden">
+        <div class="settings-group">
+          <label class="setting-row">
+            <span>Уведомления о новых играх</span>
+            <input id="notificationsToggle" type="checkbox" />
+          </label>
+
+          <label class="setting-row">
+            <span>Открывать вкладку автозабора в фоне</span>
+            <input id="backgroundTabToggle" type="checkbox" />
+          </label>
+
+          <label class="setting-row">
+            <span>Закрывать вкладку после забора</span>
+            <input id="closeTabToggle" type="checkbox" />
+          </label>
+
+          <label class="setting-select">
+            <span>Интервал проверки</span>
+            <select id="intervalSelect">
+              <option value="15">Каждые 15 мин</option>
+              <option value="30">Каждые 30 мин</option>
+              <option value="60">Каждый час</option>
+              <option value="180">Каждые 3 часа</option>
+            </select>
+          </label>
+
+          <label class="setting-select">
+            <span>Регион каталога EGS</span>
+            <select id="countrySelect">
+              <option value="">Авто (по IP)</option>
+              <option value="US">США (US)</option>
+              <option value="TR">Турция (TR)</option>
+              <option value="KZ">Казахстан (KZ)</option>
+              <option value="UA">Украина (UA)</option>
+              <option value="RU">Россия (RU)</option>
+              <option value="DE">Германия (DE)</option>
+              <option value="PL">Польша (PL)</option>
+            </select>
+          </label>
+
+          <label class="setting-select">
+            <span>Язык страниц EGS</span>
+            <select id="localeSelect">
+              <option value="ru">Русский (ru)</option>
+              <option value="en-US">English (en-US)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="settings-footer">
+          <button id="clearMarksBtn" class="btn btn-secondary btn-small">
+            Сбросить отметки «Забрана»
+          </button>
+          <a
+            class="link-btn"
+            href="https://store.epicgames.com/ru/free-games"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Открыть EGS ↗
+          </a>
+        </div>
+
+        <div class="section-head log-head">
+          <h2>Журнал событий</h2>
+        </div>
+        <div id="logList" class="log-list"></div>
+      </main>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
