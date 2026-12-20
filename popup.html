@@ -3,16 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>EGS Free Games Tracker</title>
+    <title>Free Games &amp; Apps Tracker</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
     <div class="app">
       <header class="header">
         <div class="brand">
-          <div class="brand-badge">EGS</div>
+          <div class="brand-badge">FREE</div>
           <div>
-            <h1 class="brand-title">Free Games Tracker</h1>
+            <h1 class="brand-title">Games &amp; Apps Tracker</h1>
             <div id="lastChecked" class="brand-sub">Проверка…</div>
           </div>
         </div>
@@ -24,19 +24,19 @@
       <section class="auto-card">
         <div class="auto-row">
           <div class="auto-copy">
-            <div class="auto-title">Автозабор новых игр</div>
+            <div class="auto-title">Автозабор новых раздач</div>
             <div class="auto-desc">
-              По желанию: сам забирает игры за 0 ₽. Если вылезет капча или вход — позовёт тебя.
+              Сам забирает игры и программы за 0 из выбранных лаунчеров. При капче или входе — позовёт тебя.
             </div>
           </div>
-          <label class="switch" aria-label="Включить автозабор новых игр">
+          <label class="switch" aria-label="Включить автозабор новых раздач">
             <input id="autoClaimToggle" type="checkbox" />
             <span class="slider"></span>
           </label>
         </div>
         <div id="claimAllRow" class="auto-actions hidden">
           <button id="claimAllBtn" class="btn btn-primary btn-full">
-            Забрать все новые (<span id="unclaimedCount">0</span>)
+            Забрать все доступные (<span id="unclaimedCount">0</span>)
           </button>
         </div>
       </section>
@@ -53,6 +53,7 @@
       </section>
 
       <section id="errorBanner" class="error-banner hidden"></section>
+      <section id="warnBanner" class="warn-banner hidden"></section>
 
       <nav class="tabs" role="tablist">
         <button class="tab active" data-tab="games" role="tab">Раздачи</button>
@@ -60,6 +61,8 @@
       </nav>
 
       <main id="tabGames" class="tab-panel">
+        <div id="launcherChips" class="chip-row" aria-label="Фильтр по лаунчеру"></div>
+
         <div class="section-head">
           <h2>Бесплатно сейчас</h2>
           <span id="activeCounter" class="pill">0</span>
@@ -74,9 +77,29 @@
       </main>
 
       <main id="tabSettings" class="tab-panel hidden">
+        <div class="section-head first-head">
+          <h2>Лаунчеры</h2>
+        </div>
+        <div class="settings-group">
+          <div class="launcher-table-head">
+            <span>Платформа</span>
+            <span class="col-check">Трекать</span>
+            <span class="col-check">Автозабор</span>
+          </div>
+          <div id="launcherSettingsList" class="launcher-settings-list"></div>
+        </div>
+
+        <div class="section-head group-head">
+          <h2>Что забирать</h2>
+        </div>
+        <div id="contentTypeSettingsList" class="settings-group"></div>
+
+        <div class="section-head group-head">
+          <h2>Общие настройки</h2>
+        </div>
         <div class="settings-group">
           <label class="setting-row">
-            <span>Уведомления о новых играх</span>
+            <span>Уведомления о новых раздачах</span>
             <input id="notificationsToggle" type="checkbox" />
           </label>
 
@@ -101,7 +124,7 @@
           </label>
 
           <label class="setting-select">
-            <span>Регион каталога EGS</span>
+            <span>Регион каталогов</span>
             <select id="countrySelect">
               <option value="">Авто (по IP)</option>
               <option value="US">США (US)</option>
@@ -115,7 +138,7 @@
           </label>
 
           <label class="setting-select">
-            <span>Язык страниц EGS</span>
+            <span>Язык страниц</span>
             <select id="localeSelect">
               <option value="ru">Русский (ru)</option>
               <option value="en-US">English (en-US)</option>
@@ -133,7 +156,7 @@
             target="_blank"
             rel="noreferrer"
           >
-            Открыть EGS ↗
+            EGS ↗
           </a>
         </div>
 
@@ -144,6 +167,6 @@
       </main>
     </div>
 
-    <script src="popup.js"></script>
+    <script type="module" src="popup.js"></script>
   </body>
 </html>

@@ -366,10 +366,10 @@
     const dot = banner.querySelector("[data-role='dot']");
     const msg = banner.querySelector("[data-role='text']");
     if (dot) dot.style.background = palette.dot;
-    if (msg) msg.textContent = `EGS Tracker: ${text}`;
+    if (msg) msg.textContent = `Free Tracker: ${text}`;
   }
 
-  globalThis.__EGS_TRACKER__ = {
+  const trackerApi = {
     normalizeText,
     isVisible,
     isStruckThrough,
@@ -380,4 +380,7 @@
     reportEvent,
     updateBanner
   };
+
+  globalThis.__EGS_TRACKER__ = trackerApi;
+  globalThis.__FREE_TRACKER__ = trackerApi;
 })();

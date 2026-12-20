@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "EGS Free Games Tracker & Auto-Claimer",
-  "version": "1.0.0",
-  "description": "Отслеживает бесплатные раздачи в Epic Games Store, присылает уведомления и (по желанию) помогает забирать игры за 0 ₽.",
+  "name": "Free Games & Apps Tracker & Auto-Claimer",
+  "version": "2.0.0",
+  "description": "Отслеживает бесплатные игры и программы (EGS, Steam, GOG, Ubisoft, itch.io и др.), присылает уведомления и (по желанию) помогает забирать их за 0.",
   "permissions": [
     "storage",
     "alarms",
@@ -11,7 +11,10 @@
   ],
   "host_permissions": [
     "https://store-site-backend-static-ipv4.ak.epicgames.com/*",
-    "https://store-site-backend-static.ak.epicgames.com/*"
+    "https://store-site-backend-static.ak.epicgames.com/*",
+    "https://store.steampowered.com/*",
+    "https://www.gamerpower.com/*",
+    "https://itch.io/*"
   ],
   "background": {
     "service_worker": "background.js",
@@ -19,7 +22,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "EGS Free Games Tracker",
+    "default_title": "Free Games & Apps Tracker",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
@@ -60,6 +63,55 @@
       ],
       "run_at": "document_idle",
       "all_frames": true
+    },
+    {
+      "matches": [
+        "https://store.steampowered.com/app/*",
+        "https://store.steampowered.com/sub/*",
+        "https://store.steampowered.com/agecheck/app/*"
+      ],
+      "js": [
+        "content/claim-common.js",
+        "content/claim-steam.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://www.gog.com/*",
+        "https://gog.com/*"
+      ],
+      "js": [
+        "content/claim-common.js",
+        "content/claim-gog.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://*.itch.io/*"
+      ],
+      "js": [
+        "content/claim-common.js",
+        "content/claim-itchio.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://store.ubisoft.com/*",
+        "https://free.ubisoft.com/*",
+        "https://register.ubisoft.com/*"
+      ],
+      "js": [
+        "content/claim-common.js",
+        "content/claim-ubisoft.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
     }
   ]
 }

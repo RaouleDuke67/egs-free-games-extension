@@ -146,7 +146,7 @@
     if (finished) return;
 
     const job = await T.getTabJob();
-    if (!job) {
+    if (!job || (job.launcher && job.launcher !== "egs")) {
       finished = true;
       return;
     }
@@ -227,7 +227,7 @@
 
   async function init() {
     const job = await T.getTabJob();
-    if (!job) return;
+    if (!job || (job.launcher && job.launcher !== "egs")) return;
 
     passiveMode = job.status !== "running";
     await tick();

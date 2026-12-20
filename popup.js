@@ -1,3 +1,13 @@
+import {
+  CONTENT_TYPES,
+  CONTENT_TYPE_ORDER,
+  LAUNCHERS,
+  LAUNCHER_ORDER,
+  isSafeAllowedOpenUrl,
+  isSafeHttpsUrl,
+  mergeSettings
+} from "./lib/launchers.js";
+
 const els = {
   lastChecked: document.getElementById("lastChecked"),
   refreshBtn: document.getElementById("refreshBtn"),
@@ -11,10 +21,14 @@ const els = {
   focusTabBtn: document.getElementById("focusTabBtn"),
   stopClaimBtn: document.getElementById("stopClaimBtn"),
   errorBanner: document.getElementById("errorBanner"),
+  warnBanner: document.getElementById("warnBanner"),
+  launcherChips: document.getElementById("launcherChips"),
   activeCounter: document.getElementById("activeCounter"),
   upcomingCounter: document.getElementById("upcomingCounter"),
   activeList: document.getElementById("activeList"),
   upcomingList: document.getElementById("upcomingList"),
+  launcherSettingsList: document.getElementById("launcherSettingsList"),
+  contentTypeSettingsList: document.getElementById("contentTypeSettingsList"),
   notificationsToggle: document.getElementById("notificationsToggle"),
   backgroundTabToggle: document.getElementById("backgroundTabToggle"),
   closeTabToggle: document.getElementById("closeTabToggle"),
@@ -27,6 +41,9 @@ const els = {
   tabGames: document.getElementById("tabGames"),
   tabSettings: document.getElementById("tabSettings")
 };
+
+let selectedLauncherFilter = "all";
+let lastState = null;
 
 function sendMessage(message) {
   return new Promise((resolve) => {
@@ -65,32 +82,158 @@ function formatTimeRemaining(endIso) {
   return `осталось ${mins} мин.`;
 }
 
-function isSafeHttpsUrl(raw) {
-  if (typeof raw !== "string" || !raw.trim()) return false;
-  try {
-    return new URL(raw).protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
-function isSafeStoreUrl(raw) {
-  if (!isSafeHttpsUrl(raw)) return false;
-  try {
-    return new URL(raw).hostname === "store.epicgames.com";
-  } catch {
-    return false;
-  }
-}
-
 function formatLogTime(ts) {
   const d = new Date(ts);
   return d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+function renderLauncherChips(settings, activeGames) {
+  const counts = new Map();
+  for (const g of activeGames) {
+    const lid = g.launcher || "other";
+    counts.set(lid, (counts.get(lid) || 0) + 1);
+  }
+
+  const enabledLaunchers = LAUNCHER_ORDER.filter(
+    (id) => settings.launchers?.[id]?.track || counts.has(id)
+  );
+
+  if (
+    selectedLauncherFilter !== "all" &&
+    !enabledLaunchers.includes(selectedLauncherFilter)
+  ) {
+    selectedLauncherFilter = "all";
+  }
+
+  els.launcherChips.innerHTML = "";
+
+  const makeChip = (id, label, count) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `chip ${selectedLauncherFilter === id ? "active" : ""}`;
+    const txt = document.createElement("span");
+    txt.textContent = label;
+    btn.appendChild(txt);
+    if (count > 0 || id === "all") {
+      const cnt = document.createElement("span");
+      cnt.className = "chip-count";
+      cnt.textContent = String(count);
+      btn.appendChild(cnt);
+    }
+    btn.addEventListener("click", () => {
+      selectedLauncherFilter = id;
+      if (lastState) render(lastState);
+    });
+    return btn;
+  };
+
+  els.launcherChips.appendChild(makeChip("all", "Все", activeGames.length));
+  for (const id of enabledLaunchers) {
+    const meta = LAUNCHERS[id];
+    const count = counts.get(id) || 0;
+    if (count === 0 && !settings.launchers?.[id]?.track) continue;
+    els.launcherChips.appendChild(makeChip(id, meta.shortLabel, count));
+  }
+}
+
+function renderLauncherSettings(settings) {
+  els.launcherSettingsList.innerHTML = "";
+  for (const id of LAUNCHER_ORDER) {
+    const meta = LAUNCHERS[id];
+    const cfg = settings.launchers[id];
+
+    const row = document.createElement("div");
+    row.className = "launcher-row";
+
+    const nameCell = document.createElement("div");
+    nameCell.className = "launcher-name-cell";
+
+    const dot = document.createElement("span");
+    dot.className = "launcher-dot";
+    dot.style.background = meta.color;
+    nameCell.appendChild(dot);
+
+    const label = document.createElement("span");
+    label.className = "launcher-label";
+    label.textContent = meta.name;
+    label.title = meta.name;
+    nameCell.appendChild(label);
+    row.appendChild(nameCell);
+
+    const trackCell = document.createElement("label");
+    trackCell.className = "col-check";
+    const trackCb = document.createElement("input");
+    trackCb.type = "checkbox";
+    trackCb.checked = Boolean(cfg.track);
+    trackCb.setAttribute("aria-label", `Отслеживать ${meta.name}`);
+    trackCb.addEventListener("change", () => {
+      patchSettings({
+        launchers: {
+          [id]: { track: trackCb.checked }
+        }
+      });
+    });
+    trackCell.appendChild(trackCb);
+    row.appendChild(trackCell);
+
+    const autoCell = document.createElement("label");
+    autoCell.className = "col-check";
+    if (meta.supportsAutoClaim) {
+      const autoCb = document.createElement("input");
+      autoCb.type = "checkbox";
+      autoCb.checked = Boolean(cfg.autoClaim);
+      autoCb.disabled = !cfg.track;
+      autoCb.setAttribute("aria-label", `Автозабор для ${meta.name}`);
+      autoCb.addEventListener("change", () => {
+        patchSettings({
+          launchers: {
+            [id]: { autoClaim: autoCb.checked }
+          }
+        });
+      });
+      autoCell.appendChild(autoCb);
+    } else {
+      autoCell.textContent = "—";
+      autoCell.title = "Для этого источника поддерживается только трекинг";
+    }
+    row.appendChild(autoCell);
+
+    els.launcherSettingsList.appendChild(row);
+  }
+}
+
+function renderContentTypeSettings(settings) {
+  els.contentTypeSettingsList.innerHTML = "";
+  for (const typeId of CONTENT_TYPE_ORDER) {
+    const meta = CONTENT_TYPES[typeId];
+    const row = document.createElement("label");
+    row.className = "setting-row";
+
+    const span = document.createElement("span");
+    span.textContent = meta.label;
+    row.appendChild(span);
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = Boolean(settings.contentTypes[typeId]);
+    cb.addEventListener("change", () => {
+      patchSettings({
+        contentTypes: {
+          [typeId]: cb.checked
+        }
+      });
+    });
+    row.appendChild(cb);
+    els.contentTypeSettingsList.appendChild(row);
+  }
+}
+
 function createGameCard(game, { isUpcoming, claimedInfo, claimState }) {
   const card = document.createElement("article");
   card.className = "game-card";
+
+  const launcherId = game.launcher || "egs";
+  const launcherMeta = LAUNCHERS[launcherId] || LAUNCHERS.other;
 
   const coverWrap = document.createElement("div");
   coverWrap.className = "game-cover-wrap";
@@ -104,6 +247,9 @@ function createGameCard(game, { isUpcoming, claimedInfo, claimState }) {
     coverWrap.appendChild(img);
   }
 
+  const leftBadges = document.createElement("div");
+  leftBadges.className = "badge-group-left";
+
   const badge = document.createElement("span");
   badge.className = "game-badge";
 
@@ -115,16 +261,34 @@ function createGameCard(game, { isUpcoming, claimedInfo, claimState }) {
     badge.textContent = game.isMystery ? "Тайная игра" : "Скоро";
   } else if (isRunningThis) {
     badge.classList.add("running");
-    badge.textContent =
-      claimState.status === "running" ? "Забираю…" : "Ждёт тебя";
+    badge.textContent = claimState.status === "running" ? "Забираю…" : "Ждёт тебя";
   } else if (claimedInfo) {
     badge.classList.add("claimed");
     badge.textContent = "✓ Забрана";
+  } else if (game.isKeyGiveaway) {
+    badge.classList.add("key-badge");
+    badge.textContent = "Ключ";
   } else {
     badge.classList.add("new");
     badge.textContent = "Бесплатно";
   }
-  coverWrap.appendChild(badge);
+  leftBadges.appendChild(badge);
+
+  if (game.contentType === "software" || game.contentType === "dlc") {
+    const typeBadge = document.createElement("span");
+    typeBadge.className = "game-badge type-badge";
+    typeBadge.textContent = game.contentType === "software" ? "Программа" : "DLC";
+    leftBadges.appendChild(typeBadge);
+  }
+
+  coverWrap.appendChild(leftBadges);
+
+  const launcherBadge = document.createElement("span");
+  launcherBadge.className = "game-badge top-right";
+  launcherBadge.style.background = launcherMeta.color;
+  launcherBadge.textContent = launcherMeta.shortLabel;
+  coverWrap.appendChild(launcherBadge);
+
   card.appendChild(coverWrap);
 
   const body = document.createElement("div");
@@ -150,9 +314,11 @@ function createGameCard(game, { isUpcoming, claimedInfo, claimState }) {
   meta.className = "game-meta";
   if (isUpcoming) {
     meta.textContent = `Старт: ${formatDateTime(game.startDate)}`;
-  } else {
+  } else if (game.endDate) {
     const left = formatTimeRemaining(game.endDate);
     meta.textContent = `До ${formatDateTime(game.endDate)}${left ? ` (${left})` : ""}`;
+  } else {
+    meta.textContent = game.platformsLabel || launcherMeta.name;
   }
   body.appendChild(meta);
 
@@ -166,7 +332,8 @@ function createGameCard(game, { isUpcoming, claimedInfo, claimState }) {
       claimBtn.textContent = "Уже забрана";
       claimBtn.disabled = true;
     } else if (isRunningThis) {
-      claimBtn.textContent = claimState.status === "running" ? "В процессе…" : "Открыть вкладку";
+      claimBtn.textContent =
+        claimState.status === "running" ? "В процессе…" : "Открыть вкладку";
       claimBtn.addEventListener("click", () => {
         sendMessage({ type: "FOCUS_ACTIVE_TAB" });
       });
@@ -183,19 +350,22 @@ function createGameCard(game, { isUpcoming, claimedInfo, claimState }) {
   }
 
   const openBtn = document.createElement("button");
-  openBtn.className = isUpcoming || !game.claimable ? "btn btn-secondary btn-grow" : "btn btn-secondary";
+  openBtn.className =
+    isUpcoming || !game.claimable ? "btn btn-secondary btn-grow" : "btn btn-secondary";
   openBtn.textContent = "Открыть";
   openBtn.addEventListener("click", () => {
-    if (isSafeStoreUrl(game.url)) {
+    if (isSafeAllowedOpenUrl(game.url)) {
       chrome.tabs.create({ url: game.url, active: true });
     }
   });
   actions.appendChild(openBtn);
 
-  if (!isUpcoming && game.claimable) {
+  if (!isUpcoming) {
     const markBtn = document.createElement("button");
     markBtn.className = `btn btn-secondary btn-check ${claimedInfo ? "is-claimed" : ""}`;
-    markBtn.title = claimedInfo ? "Снять отметку «Забрана»" : "Отметить вручную как забранную";
+    markBtn.title = claimedInfo
+      ? "Снять отметку «Забрана»"
+      : "Отметить вручную как забранную";
     markBtn.textContent = "✓";
     markBtn.addEventListener("click", async () => {
       const res = await sendMessage({ type: "TOGGLE_CLAIMED_MARK", gameKey: game.key });
@@ -211,19 +381,31 @@ function createGameCard(game, { isUpcoming, claimedInfo, claimState }) {
 
 function render(state) {
   if (!state) return;
-  const { settings, games, claimed, claimState, logs } = state;
+  lastState = state;
+  const settings = mergeSettings(state.settings);
+  const { games, claimed, claimState, logs } = state;
 
   // Время проверки
   els.lastChecked.textContent = games.lastCheckedAt
     ? `Обновлено: ${formatDateTime(games.lastCheckedAt)}`
     : "Ещё не проверялось";
 
-  // Ошибка API
+  // Общая ошибка API
   if (games.lastError) {
-    els.errorBanner.textContent = `Ошибка EGS API: ${games.lastError}`;
+    els.errorBanner.textContent = `Ошибка API: ${games.lastError}`;
     els.errorBanner.classList.remove("hidden");
   } else {
     els.errorBanner.classList.add("hidden");
+  }
+
+  // Частичные ошибки отдельных источников
+  const pErrs = Array.isArray(games.providerErrors) ? games.providerErrors : [];
+  if (!games.lastError && pErrs.length > 0) {
+    els.warnBanner.textContent =
+      `Временно не ответили: ${pErrs.map((e) => e.label).join(", ")}. Остальные источники работают.`;
+    els.warnBanner.classList.remove("hidden");
+  } else {
+    els.warnBanner.classList.add("hidden");
   }
 
   // Тумблер и настройки
@@ -235,36 +417,55 @@ function render(state) {
   els.countrySelect.value = settings.country || "";
   els.localeSelect.value = settings.locale || "ru";
 
+  renderLauncherSettings(settings);
+  renderContentTypeSettings(settings);
+
   // Баннер автоматизации
   if (claimState.status && claimState.status !== "idle") {
     els.statusBanner.classList.remove("hidden");
     const isPaused = claimState.status.startsWith("paused_");
     els.statusBanner.classList.toggle("warn", isPaused);
+    const lLabel = LAUNCHERS[claimState.currentLauncher]?.shortLabel || "";
+    const prefix = lLabel ? ` (${lLabel})` : "";
 
     if (claimState.status === "running") {
-      els.statusTitle.textContent = `Забираю: ${claimState.currentGameTitle || "игру"}`;
+      els.statusTitle.textContent = `Забираю${prefix}: ${claimState.currentGameTitle || "раздачу"}`;
       els.statusDesc.textContent = claimState.step || claimState.message || "Работаю во вкладке…";
     } else if (claimState.status === "paused_captcha") {
-      els.statusTitle.textContent = "Нужно пройти капчу";
-      els.statusDesc.textContent = claimState.message || "Открой вкладку и пройди проверку EGS.";
+      els.statusTitle.textContent = `Нужно пройти капчу${prefix}`;
+      els.statusDesc.textContent = claimState.message || "Открой вкладку и пройди проверку.";
     } else if (claimState.status === "paused_login") {
-      els.statusTitle.textContent = "Нужен вход в Epic Games";
+      els.statusTitle.textContent = `Нужен вход${prefix}`;
       els.statusDesc.textContent = claimState.message || "Войди в аккаунт в открытой вкладке.";
     } else {
-      els.statusTitle.textContent = "Нужна проверка вручную";
-      els.statusDesc.textContent = claimState.message || claimState.step || "Проверь вкладку EGS.";
+      els.statusTitle.textContent = `Нужна проверка вручную${prefix}`;
+      els.statusDesc.textContent = claimState.message || claimState.step || "Проверь открытую вкладку.";
     }
   } else {
     els.statusBanner.classList.add("hidden");
   }
 
-  // Активные и предстоящие игры
-  const activeGames = Array.isArray(games.active) ? games.active : [];
-  const upcomingGames = Array.isArray(games.upcoming) ? games.upcoming : [];
+  // Фильтр по лаунчерам
+  const allActive = Array.isArray(games.active) ? games.active : [];
+  const allUpcoming = Array.isArray(games.upcoming) ? games.upcoming : [];
 
-  const unclaimed = activeGames.filter((g) => g.claimable && !claimed[g.key]);
-  els.unclaimedCount.textContent = String(unclaimed.length);
-  els.claimAllRow.classList.toggle("hidden", unclaimed.length === 0 || claimState.status === "running");
+  renderLauncherChips(settings, allActive);
+
+  const activeGames =
+    selectedLauncherFilter === "all"
+      ? allActive
+      : allActive.filter((g) => (g.launcher || "other") === selectedLauncherFilter);
+  const upcomingGames =
+    selectedLauncherFilter === "all"
+      ? allUpcoming
+      : allUpcoming.filter((g) => (g.launcher || "egs") === selectedLauncherFilter);
+
+  const unclaimedAuto = allActive.filter((g) => g.autoClaimAllowed && !claimed[g.key]);
+  els.unclaimedCount.textContent = String(unclaimedAuto.length);
+  els.claimAllRow.classList.toggle(
+    "hidden",
+    unclaimedAuto.length === 0 || claimState.status === "running"
+  );
 
   els.activeCounter.textContent = String(activeGames.length);
   els.upcomingCounter.textContent = String(upcomingGames.length);
@@ -273,7 +474,7 @@ function render(state) {
   if (activeGames.length === 0) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.textContent = "Сейчас активных бесплатных раздач не найдено.";
+    empty.textContent = "Подходящих активных бесплатных раздач не найдено.";
     els.activeList.appendChild(empty);
   } else {
     for (const game of activeGames) {
@@ -334,7 +535,6 @@ async function loadState() {
   const res = await sendMessage({ type: "GET_STATE" });
   if (res?.ok && res.state) {
     render(res.state);
-    // Если ещё ни разу не проверялось — проверим сразу при первом открытии
     if (!res.state.games?.lastCheckedAt) {
       await triggerRefresh();
     }
@@ -421,7 +621,6 @@ for (const btn of els.tabButtons) {
   });
 }
 
-// Автообновление попапа при изменении хранилища из background (с дебаунсом)
 let reloadTimer = null;
 chrome.storage.onChanged.addListener(() => {
   if (reloadTimer) clearTimeout(reloadTimer);

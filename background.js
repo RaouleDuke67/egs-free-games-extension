@@ -1,10 +1,12 @@
 import {
-  DEFAULT_SETTINGS,
-  fetchFreeGames,
-  isSafeStoreUrl,
-  sanitizeCountry,
-  sanitizeLocale
-} from "./lib/egs-api.js";
+  LAUNCHERS,
+  isLoginUrl,
+  isSafeAllowedOpenUrl,
+  isSupportedAutoClaimHost,
+  mergeSettings,
+  sanitizeSettingsPatch
+} from "./lib/launchers.js";
+import { fetchAllFreeItems } from "./lib/providers.js";
 
 const ALARM_PERIODIC = "egs_periodic_check";
 const ALARM_NEXT_DROP = "egs_next_drop_check";
@@ -12,47 +14,13 @@ const ALARM_WATCHDOG = "egs_claim_watchdog";
 
 const WATCHDOG_TIMEOUT_MINUTES = 2;
 const MAX_LOGS = 50;
-const ALLOWED_INTERVALS = new Set([15, 30, 60, 180]);
-
-function isExtensionPageSender(sender) {
-  return sender?.id === chrome.runtime.id && !sender?.tab;
-}
-
-function sanitizeSettingsPatch(rawPatch) {
-  if (!rawPatch || typeof rawPatch !== "object") return {};
-  const clean = {};
-  if (typeof rawPatch.autoClaimEnabled === "boolean") {
-    clean.autoClaimEnabled = rawPatch.autoClaimEnabled;
-  }
-  if (typeof rawPatch.notificationsEnabled === "boolean") {
-    clean.notificationsEnabled = rawPatch.notificationsEnabled;
-  }
-  if (typeof rawPatch.openTabInBackground === "boolean") {
-    clean.openTabInBackground = rawPatch.openTabInBackground;
-  }
-  if (typeof rawPatch.closeTabAfterClaim === "boolean") {
-    clean.closeTabAfterClaim = rawPatch.closeTabAfterClaim;
-  }
-  if (rawPatch.checkIntervalMinutes !== undefined) {
-    const mins = Number(rawPatch.checkIntervalMinutes);
-    if (ALLOWED_INTERVALS.has(mins)) {
-      clean.checkIntervalMinutes = mins;
-    }
-  }
-  if (rawPatch.country !== undefined) {
-    clean.country = sanitizeCountry(rawPatch.country);
-  }
-  if (rawPatch.locale !== undefined) {
-    clean.locale = sanitizeLocale(rawPatch.locale);
-  }
-  return clean;
-}
 
 const IDLE_CLAIM_STATE = {
   status: "idle", // idle | running | paused_captcha | paused_login | paused_manual
   currentGameKey: null,
   currentGameTitle: "",
   currentGameUrl: "",
+  currentLauncher: "",
   currentTabId: null,
   queue: [],
   message: "",
@@ -61,6 +29,14 @@ const IDLE_CLAIM_STATE = {
 };
 
 let checkInFlight = null;
+
+function isExtensionPageSender(sender) {
+  return sender?.id === chrome.runtime.id && !sender?.tab;
+}
+
+function getLauncherLabel(launcherId) {
+  return LAUNCHERS[launcherId]?.shortLabel || launcherId || "Лаунчер";
+}
 
 async function readStore() {
   const data = await chrome.storage.local.get([
@@ -73,9 +49,18 @@ async function readStore() {
     "notificationActions"
   ]);
 
+  const rawGames = data.games || {};
   return {
-    settings: { ...DEFAULT_SETTINGS, ...(data.settings || {}) },
-    games: data.games || { active: [], upcoming: [], lastCheckedAt: 0, lastError: "" },
+    settings: mergeSettings(data.settings),
+    games: {
+      active: Array.isArray(rawGames.active) ? rawGames.active : [],
+      upcoming: Array.isArray(rawGames.upcoming) ? rawGames.upcoming : [],
+      providerErrors: Array.isArray(rawGames.providerErrors)
+        ? rawGames.providerErrors
+        : [],
+      lastCheckedAt: rawGames.lastCheckedAt || 0,
+      lastError: rawGames.lastError || ""
+    },
     claimed: data.claimed || {},
     notified: data.notified || {},
     claimState: { ...IDLE_CLAIM_STATE, ...(data.claimState || {}) },
@@ -98,7 +83,7 @@ async function addLog(text, level = "info") {
 async function updateBadge() {
   const { games, claimed, claimState } = await readStore();
   const activeGames = Array.isArray(games.active) ? games.active : [];
-  const unclaimedCount = activeGames.filter((g) => g.claimable && !claimed[g.key]).length;
+  const unclaimedCount = activeGames.filter((g) => !claimed[g.key]).length;
 
   if (
     claimState.status === "paused_captcha" ||
@@ -128,11 +113,10 @@ async function notifyUser({ id, title, message, action }) {
   const { settings, notificationActions } = await readStore();
   if (!settings.notificationsEnabled) return;
 
-  const notifId = id || `egs_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const notifId = id || `fg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const nextActions = { ...notificationActions };
   if (action) {
     nextActions[notifId] = { ...action, createdAt: Date.now() };
-    // Чистим старые записи старше 7 дней
     const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
     for (const [k, v] of Object.entries(nextActions)) {
       if ((v?.createdAt || 0) < cutoff) delete nextActions[k];
@@ -165,7 +149,6 @@ async function scheduleAlarms(settings, upcomingGames = []) {
     .sort((a, b) => a - b);
 
   if (nextStarts.length > 0) {
-    // Проверяем через 2 минуты после официального старта новой раздачи
     const targetWhen = nextStarts[0] + 2 * 60 * 1000;
     await chrome.alarms.create(ALARM_NEXT_DROP, { when: targetWhen });
   }
@@ -234,20 +217,24 @@ async function startNextInQueue() {
 
   const [nextKey, ...restQueue] = remaining;
   const game = activeByKey.get(nextKey);
+  const launcherLabel = getLauncherLabel(game.launcher);
 
-  await addLog(`Запускаю забор: ${game.title}`);
+  await addLog(`Запускаю забор (${launcherLabel}): ${game.title}`);
 
   let tab;
   try {
-    if (!isSafeStoreUrl(game.url)) {
-      throw new Error("Некорректный URL страницы игры");
+    if (!isSafeAllowedOpenUrl(game.url)) {
+      throw new Error("URL не входит в список разрешённых доменов");
     }
     tab = await chrome.tabs.create({
       url: game.url,
       active: !settings.openTabInBackground
     });
   } catch (err) {
-    await addLog(`Не удалось открыть вкладку для ${game.title}: ${err.message}`, "error");
+    await addLog(
+      `Не удалось открыть вкладку (${launcherLabel}) для ${game.title}: ${err.message}`,
+      "error"
+    );
     await setClaimState({ queue: restQueue });
     await startNextInQueue();
     return;
@@ -258,10 +245,11 @@ async function startNextInQueue() {
     currentGameKey: game.key,
     currentGameTitle: game.title,
     currentGameUrl: game.url,
+    currentLauncher: game.launcher || "egs",
     currentTabId: tab.id,
     queue: restQueue,
-    step: "Открываю страницу игры…",
-    message: `Забираю «${game.title}»…`
+    step: `Открываю страницу (${launcherLabel})…`,
+    message: `Забираю «${game.title}» (${launcherLabel})…`
   });
 
   await chrome.alarms.create(ALARM_WATCHDOG, { delayInMinutes: WATCHDOG_TIMEOUT_MINUTES });
@@ -280,7 +268,7 @@ async function enqueueGames(gameKeys, { trigger = "manual" } = {}) {
   }
 
   if (validKeys.length === 0) {
-    return { started: false, reason: "Нет новых игр для забора" };
+    return { started: false, reason: "Нет подходящих раздач для автозабора" };
   }
 
   const mergedQueue = Array.from(new Set([...(claimState.queue || []), ...validKeys]));
@@ -296,7 +284,6 @@ async function enqueueGames(gameKeys, { trigger = "manual" } = {}) {
     claimState.status === "paused_login" ||
     claimState.status === "paused_manual"
   ) {
-    // Если уже стоит на паузе — проверим, жива ли вкладка
     let tabAlive = false;
     if (claimState.currentTabId) {
       try {
@@ -327,14 +314,12 @@ async function checkFreeGames({ trigger = "alarm" } = {}) {
   checkInFlight = (async () => {
     const { settings, claimed, notified } = await readStore();
     try {
-      const result = await fetchFreeGames({
-        locale: settings.locale || "ru",
-        country: settings.country || ""
-      });
+      const result = await fetchAllFreeItems(settings);
 
       const gamesData = {
         active: result.active,
         upcoming: result.upcoming,
+        providerErrors: result.providerErrors || [],
         lastCheckedAt: result.fetchedAt,
         lastError: ""
       };
@@ -343,7 +328,6 @@ async function checkFreeGames({ trigger = "alarm" } = {}) {
       const newlyDiscovered = [];
 
       for (const game of result.active) {
-        if (!game.claimable) continue;
         if (!claimed[game.key] && !nextNotified[game.key]) {
           newlyDiscovered.push(game);
           nextNotified[game.key] = Date.now();
@@ -358,20 +342,33 @@ async function checkFreeGames({ trigger = "alarm" } = {}) {
       await scheduleAlarms(settings, result.upcoming);
       await updateBadge();
 
+      const errSuffix =
+        result.providerErrors?.length > 0
+          ? ` (ошибок источников: ${result.providerErrors.length})`
+          : "";
       await addLog(
-        `Проверка (${trigger}): бесплатно сейчас ${result.active.length}, скоро ${result.upcoming.length}`
+        `Проверка (${trigger}): найдено ${result.active.length}, скоро ${result.upcoming.length}${errSuffix}`
       );
 
       if (newlyDiscovered.length > 0) {
-        const titles = newlyDiscovered.map((g) => g.title).join(", ");
+        const preview = newlyDiscovered
+          .slice(0, 3)
+          .map((g) => `${g.title} (${getLauncherLabel(g.launcher)})`)
+          .join(", ");
+        const extra =
+          newlyDiscovered.length > 3 ? ` и ещё ${newlyDiscovered.length - 3}` : "";
+
+        const willAutoClaimAny =
+          settings.autoClaimEnabled && newlyDiscovered.some((g) => g.autoClaimAllowed);
+
         await notifyUser({
           title:
             newlyDiscovered.length === 1
-              ? "Новая бесплатная игра в EGS!"
-              : `Новые бесплатные игры в EGS (${newlyDiscovered.length})!`,
-          message: settings.autoClaimEnabled
-            ? `${titles} — запускаю автозабор.`
-            : `${titles} — нажми, чтобы открыть страницу.`,
+              ? `Новая раздача: ${getLauncherLabel(newlyDiscovered[0].launcher)}`
+              : `Новые бесплатные раздачи (${newlyDiscovered.length})!`,
+          message: willAutoClaimAny
+            ? `${preview}${extra} — запускаю автозабор.`
+            : `${preview}${extra} — нажми, чтобы открыть.`,
           action: {
             type: "open_url",
             url: newlyDiscovered[0].url
@@ -380,18 +377,18 @@ async function checkFreeGames({ trigger = "alarm" } = {}) {
       }
 
       if (settings.autoClaimEnabled) {
-        const unclaimedKeys = result.active
-          .filter((g) => g.claimable && !claimed[g.key])
+        const autoKeys = result.active
+          .filter((g) => g.autoClaimAllowed && !claimed[g.key])
           .map((g) => g.key);
 
-        if (unclaimedKeys.length > 0) {
-          await enqueueGames(unclaimedKeys, { trigger: "auto" });
+        if (autoKeys.length > 0) {
+          await enqueueGames(autoKeys, { trigger: "auto" });
         }
       }
 
       return { ok: true, games: gamesData };
     } catch (err) {
-      const errorMsg = err?.message || "Ошибка сети при запросе к EGS";
+      const errorMsg = err?.message || "Ошибка сети при запросе раздач";
       const { games } = await readStore();
       await chrome.storage.local.set({
         games: {
@@ -417,7 +414,8 @@ async function handleClaimResult(senderTabId, payload) {
   }
 
   const gameKey = claimState.currentGameKey;
-  const gameTitle = claimState.currentGameTitle || "Игра";
+  const gameTitle = claimState.currentGameTitle || "Раздача";
+  const launcherLabel = getLauncherLabel(claimState.currentLauncher);
 
   switch (payload.type) {
     case "STEP_UPDATE": {
@@ -435,6 +433,7 @@ async function handleClaimResult(senderTabId, payload) {
         [gameKey]: {
           claimedAt: Date.now(),
           title: gameTitle,
+          launcher: claimState.currentLauncher || "egs",
           method
         }
       };
@@ -442,12 +441,15 @@ async function handleClaimResult(senderTabId, payload) {
 
       const logText =
         payload.type === "ALREADY_OWNED"
-          ? `«${gameTitle}» уже в библиотеке — отмечено.`
-          : `«${gameTitle}» успешно забрана!`;
+          ? `«${gameTitle}» (${launcherLabel}) уже в библиотеке — отмечено.`
+          : `«${gameTitle}» (${launcherLabel}) успешно забрана!`;
       await addLog(logText, "success");
 
       await notifyUser({
-        title: payload.type === "ALREADY_OWNED" ? "Уже в библиотеке EGS" : "Игра забрана в EGS!",
+        title:
+          payload.type === "ALREADY_OWNED"
+            ? `Уже в библиотеке (${launcherLabel})`
+            : `Забрано в ${launcherLabel}!`,
         message: gameTitle,
         action: { type: "open_url", url: claimState.currentGameUrl }
       });
@@ -463,6 +465,7 @@ async function handleClaimResult(senderTabId, payload) {
         await setClaimState({
           currentGameKey: null,
           currentTabId: null,
+          currentLauncher: "",
           status: "idle"
         });
         await startNextInQueue();
@@ -474,7 +477,7 @@ async function handleClaimResult(senderTabId, payload) {
 
     case "CAPTCHA_DETECTED": {
       await chrome.alarms.clear(ALARM_WATCHDOG);
-      const msg = `EGS показал проверку/капчу для «${gameTitle}». Пройди её вручную во вкладке.`;
+      const msg = `${launcherLabel} показал проверку/капчу для «${gameTitle}». Пройди её вручную во вкладке.`;
       await addLog(msg, "warn");
       await setClaimState({
         status: "paused_captcha",
@@ -483,7 +486,7 @@ async function handleClaimResult(senderTabId, payload) {
       });
       await focusTab(senderTabId);
       await notifyUser({
-        title: "EGS: пройди капчу вручную",
+        title: `${launcherLabel}: пройди капчу вручную`,
         message: `Открой вкладку с «${gameTitle}» и заверши оформление.`,
         action: { type: "focus_tab", tabId: senderTabId }
       });
@@ -492,17 +495,17 @@ async function handleClaimResult(senderTabId, payload) {
 
     case "LOGIN_REQUIRED": {
       await chrome.alarms.clear(ALARM_WATCHDOG);
-      const msg = `Нужен вход в аккаунт Epic Games для «${gameTitle}». Войди во вкладке.`;
+      const msg = `Нужен вход в ${launcherLabel} для «${gameTitle}». Войди во вкладке.`;
       await addLog(msg, "warn");
       await setClaimState({
         status: "paused_login",
-        step: "Требуется вход в Epic Games",
+        step: `Требуется вход в ${launcherLabel}`,
         message: msg
       });
       await focusTab(senderTabId);
       await notifyUser({
-        title: "EGS: нужен вход в аккаунт",
-        message: `Войди в Epic Games в открытой вкладке, чтобы забрать «${gameTitle}».`,
+        title: `${launcherLabel}: нужен вход в аккаунт`,
+        message: `Войди в ${launcherLabel} в открытой вкладке, чтобы забрать «${gameTitle}».`,
         action: { type: "focus_tab", tabId: senderTabId }
       });
       return { ok: true };
@@ -517,10 +520,10 @@ async function handleClaimResult(senderTabId, payload) {
         (payload.type === "NON_ZERO_PRICE"
           ? "Цена не равна 0 — автоматизация остановлена для безопасности."
           : payload.type === "REGION_UNAVAILABLE"
-            ? "Игра недоступна в регионе аккаунта."
-            : "Требуется ручное подтверждение на странице EGS.");
+            ? "Продукт недоступен в регионе аккаунта."
+            : "Требуется ручное подтверждение на странице.");
 
-      const msg = `«${gameTitle}»: ${reason}`;
+      const msg = `«${gameTitle}» (${launcherLabel}): ${reason}`;
       await addLog(msg, "warn");
       await setClaimState({
         status: "paused_manual",
@@ -529,7 +532,7 @@ async function handleClaimResult(senderTabId, payload) {
       });
       await focusTab(senderTabId);
       await notifyUser({
-        title: "EGS: проверь страницу вручную",
+        title: `${launcherLabel}: проверь страницу вручную`,
         message: msg,
         action: { type: "focus_tab", tabId: senderTabId }
       });
@@ -545,7 +548,7 @@ async function handleClaimResult(senderTabId, payload) {
 chrome.runtime.onInstalled.addListener(async () => {
   const { settings } = await readStore();
   await chrome.storage.local.set({ settings });
-  await addLog("Расширение установлено и запущено");
+  await addLog("Расширение обновлено/установлено (v2.0.0)");
   await scheduleAlarms(settings);
   await checkFreeGames({ trigger: "install" });
 });
@@ -565,7 +568,8 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   } else if (alarm.name === ALARM_WATCHDOG) {
     const { claimState } = await readStore();
     if (claimState.status === "running") {
-      const msg = `Таймаут ожидания для «${claimState.currentGameTitle}». Проверь открытую вкладку вручную.`;
+      const label = getLauncherLabel(claimState.currentLauncher);
+      const msg = `Таймаут ожидания (${label}) для «${claimState.currentGameTitle}». Проверь вкладку вручную.`;
       await addLog(msg, "warn");
       await setClaimState({
         status: "paused_manual",
@@ -574,7 +578,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
       });
       await focusTab(claimState.currentTabId);
       await notifyUser({
-        title: "EGS: требуется внимание",
+        title: `${label}: требуется внимание`,
         message: msg,
         action: { type: "focus_tab", tabId: claimState.currentTabId }
       });
@@ -589,12 +593,21 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   const url = changeInfo.url || tab?.url || "";
   if (!url) return;
 
-  if (
-    claimState.status === "running" &&
-    (/epicgames\.com\/id\/(login|register|authorize)/i.test(url) ||
-      /accounts\.epicgames\.com/i.test(url))
-  ) {
-    await handleClaimResult(tabId, { type: "LOGIN_REQUIRED" });
+  if (claimState.status === "running") {
+    if (isLoginUrl(url)) {
+      await handleClaimResult(tabId, { type: "LOGIN_REQUIRED" });
+      return;
+    }
+
+    if (
+      /^https:\/\//i.test(url) &&
+      !isSupportedAutoClaimHost(url, claimState.currentLauncher)
+    ) {
+      await handleClaimResult(tabId, {
+        type: "MANUAL_REQUIRED",
+        reason: "Открыт сторонний сайт раздачи — забери вручную во вкладке."
+      });
+    }
   }
 });
 
@@ -605,7 +618,12 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
     await addLog(`Вкладка забора «${claimState.currentGameTitle}» закрыта пользователем.`);
     const remainingQueue = claimState.queue || [];
     if (claimState.status === "running" && remainingQueue.length > 0) {
-      await setClaimState({ currentTabId: null, currentGameKey: null, status: "idle" });
+      await setClaimState({
+        currentTabId: null,
+        currentGameKey: null,
+        currentLauncher: "",
+        status: "idle"
+      });
       await startNextInQueue();
     } else {
       await resetClaimState("Забор остановлен (вкладка закрыта)");
@@ -620,10 +638,10 @@ chrome.notifications.onClicked.addListener(async (notifId) => {
 
   if (action.type === "focus_tab" && action.tabId) {
     const focused = await focusTab(action.tabId);
-    if (!focused && isSafeStoreUrl(action.url)) {
+    if (!focused && isSafeAllowedOpenUrl(action.url)) {
       await chrome.tabs.create({ url: action.url, active: true });
     }
-  } else if (action.type === "open_url" && isSafeStoreUrl(action.url)) {
+  } else if (action.type === "open_url" && isSafeAllowedOpenUrl(action.url)) {
     await chrome.tabs.create({ url: action.url, active: true });
   }
 
@@ -667,24 +685,51 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         const { settings, games } = await readStore();
-        const patch = sanitizeSettingsPatch(message.patch);
-        const nextSettings = { ...settings, ...patch };
+        const patch = sanitizeSettingsPatch(message.patch, settings);
+        const nextSettings = mergeSettings({ ...settings, ...patch });
         await chrome.storage.local.set({ settings: nextSettings });
         await scheduleAlarms(nextSettings, games.upcoming || []);
         await addLog(
           `Настройки обновлены (автозабор: ${nextSettings.autoClaimEnabled ? "ВКЛ" : "ВЫКЛ"})`
         );
 
-        // Если пользователь только что включил автозабор или сменил регион/локаль
-        if (patch.country !== undefined || patch.locale !== undefined) {
+        const needRefetch =
+          patch.country !== undefined ||
+          patch.locale !== undefined ||
+          patch.contentTypes !== undefined ||
+          (patch.launchers !== undefined &&
+            Object.keys(patch.launchers).some(
+              (id) => patch.launchers[id]?.track !== settings.launchers[id]?.track
+            ));
+
+        if (needRefetch) {
           await checkFreeGames({ trigger: "settings_change" });
-        } else if (patch.autoClaimEnabled === true) {
-          const { claimed } = await readStore();
-          const unclaimedKeys = (games.active || [])
-            .filter((g) => g.claimable && !claimed[g.key])
-            .map((g) => g.key);
-          if (unclaimedKeys.length > 0) {
-            await enqueueGames(unclaimedKeys, { trigger: "toggle_on" });
+        } else {
+          // Пересчитываем флаг autoClaimAllowed в текущем списке без лишнего запроса
+          const refreshedActive = (games.active || []).map((g) => ({
+            ...g,
+            autoClaimAllowed: Boolean(
+              g.claimable &&
+                nextSettings.launchers[g.launcher]?.autoClaim &&
+                LAUNCHERS[g.launcher]?.supportsAutoClaim
+            )
+          }));
+          await chrome.storage.local.set({
+            games: { ...games, active: refreshedActive }
+          });
+
+          const turnedOnAuto =
+            patch.autoClaimEnabled === true ||
+            (nextSettings.autoClaimEnabled && patch.launchers !== undefined);
+
+          if (turnedOnAuto) {
+            const { claimed } = await readStore();
+            const keysToClaim = refreshedActive
+              .filter((g) => g.autoClaimAllowed && !claimed[g.key])
+              .map((g) => g.key);
+            if (keysToClaim.length > 0) {
+              await enqueueGames(keysToClaim, { trigger: "toggle_on" });
+            }
           }
         }
 
@@ -711,7 +756,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         const { games, claimed } = await readStore();
         const keys = (games.active || [])
-          .filter((g) => g.claimable && !claimed[g.key])
+          .filter((g) => g.autoClaimAllowed && !claimed[g.key])
           .map((g) => g.key);
         const res = await enqueueGames(keys, { trigger: "manual_all" });
         const state = await readStore();
@@ -744,7 +789,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         const { claimState } = await readStore();
         const focused = await focusTab(claimState.currentTabId);
-        if (!focused && isSafeStoreUrl(claimState.currentGameUrl)) {
+        if (!focused && isSafeAllowedOpenUrl(claimState.currentGameUrl)) {
           await chrome.tabs.create({ url: claimState.currentGameUrl, active: true });
         }
         sendResponse({ ok: true, focused });
@@ -765,6 +810,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           nextClaimed[message.gameKey] = {
             claimedAt: Date.now(),
             title: game?.title || message.gameKey,
+            launcher: game?.launcher || "",
             method: "manual_mark"
           };
         }
@@ -782,7 +828,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         await chrome.storage.local.set({ claimed: {}, notified: {} });
         await updateBadge();
-        await addLog("Отметки забранных игр сброшены");
+        await addLog("Отметки забранных раздач сброшены");
         const state = await readStore();
         sendResponse({ ok: true, state });
         return;
@@ -801,7 +847,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           status: claimState.status,
           gameKey: claimState.currentGameKey,
           gameTitle: claimState.currentGameTitle,
-          gameUrl: claimState.currentGameUrl
+          gameUrl: claimState.currentGameUrl,
+          launcher: claimState.currentLauncher || "egs"
         });
         return;
       }
