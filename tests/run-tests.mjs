@@ -626,102 +626,240 @@ function testPriceSafetyGuards() {
 
 async function testSteamClaimButtonSelection() {
   const code = fs.readFileSync(path.join(rootDir, "content/claim-steam.js"), "utf8");
-  const clicked = [];
-  const reported = [];
 
-  const priceEl = {
-    innerText: "Бесплатно",
-    textContent: "Бесплатно",
-    getAttribute: () => "",
-    closest: () => null
-  };
-
-  const downloadLink = {
-    tagName: "A",
-    innerText: "Загрузить",
-    textContent: "Загрузить",
-    getAttribute: (name) =>
-      name === "href"
-        ? "javascript:ShowGotSteamModal('steam://run/1214550', 'SUPER CIRCUIT BREAKERS - PAYNE')"
-        : "",
-    closest: (sel) => (sel === "a" ? downloadLink : null),
-    click: () => clicked.push("download")
-  };
-
-  const addToLibrarySpan = {
-    tagName: "SPAN",
-    innerText: "Добавить в библиотеку",
-    textContent: "Добавить в библиотеку",
-    getAttribute: (name) => (name === "onclick" ? "AddFreeLicense(429584)" : ""),
-    closest: () => null,
-    click: () => clicked.push("add_to_library")
-  };
-
-  const purchaseBlock = {
-    getAttribute: (name) =>
-      name === "aria-labelledby" ? "game_area_purchase_section_free_1214550" : "",
-    querySelectorAll: (sel) => {
-      if (sel.includes(".game_purchase_price")) return [priceEl];
-      if (sel.includes(".btn_blue_steamui")) return [downloadLink, addToLibrarySpan];
-      return [];
-    }
-  };
-
-  const mockTracker = {
-    normalizeText: (v) => String(v || "").replace(/\s+/g, " ").trim().toLowerCase(),
-    isVisible: () => true,
-    isStruckThrough: () => false,
-    parsePriceValue: (raw) =>
-      /бесплатно|free/i.test(String(raw || ""))
-        ? { known: true, isZero: true, amount: 0 }
-        : { known: false },
-    detectCaptchaOrChallenge: () => ({ detected: false, reason: "" }),
-    getTabJob: async () => ({
-      active: true,
-      status: "running",
-      launcher: "steam",
-      gameTitle: "SUPER CIRCUIT BREAKERS - PAYNE"
-    }),
-    reportEvent: async (payload) => {
-      reported.push(payload);
-    },
-    updateBanner: () => {}
-  };
-
-  const sandbox = {
-    globalThis: {},
-    window: { location: { pathname: "/app/1214550/" } },
-    document: {
-      body: { innerText: "Загрузить SUPER CIRCUIT BREAKERS - PAYNE" },
-      querySelector: (sel) => {
-        if (sel === "#account_pulldown") return {};
-        if (sel.includes("#freeGameBtn")) return downloadLink;
-        return null;
+  function makeBaseTracker(reported) {
+    return {
+      normalizeText: (v) => String(v || "").replace(/\s+/g, " ").trim().toLowerCase(),
+      isVisible: () => true,
+      isStruckThrough: () => false,
+      parsePriceValue: (raw) => {
+        const s = String(raw || "").trim();
+        if (/бесплатно|free|^0(\s|$|[.,])/i.test(s)) {
+          return { known: true, isZero: true, amount: 0 };
+        }
+        return { known: false };
       },
+      detectCaptchaOrChallenge: () => ({ detected: false, reason: "" }),
+      getTabJob: async () => ({
+        active: true,
+        status: "running",
+        launcher: "steam",
+        gameTitle: "Steam Test Game"
+      }),
+      reportEvent: async (payload) => {
+        reported.push(payload);
+      },
+      updateBanner: () => {}
+    };
+  }
+
+  // Сценарий 1: временная -100% скидка (Vampire Party) с формой freelicense и href="javascript:addToCart(...)"
+  {
+    const clicked = [];
+    const submitted = [];
+    const reported = [];
+
+    const priceEl = { innerText: "0 руб.", textContent: "0 руб.", getAttribute: () => "" };
+    const addToAccountLink = {
+      tagName: "A",
+      innerText: "Добавить на аккаунт",
+      textContent: "Добавить на аккаунт",
+      getAttribute: (name) => (name === "href" ? "javascript:addToCart(2031830);" : ""),
+      closest: () => null,
+      click: () => clicked.push("add_to_account_js_click")
+    };
+    const purchaseBlock = {
+      getAttribute: () => "",
       querySelectorAll: (sel) => {
-        if (sel.includes(".game_area_purchase_game")) return [purchaseBlock];
+        if (sel.includes(".discount_final_price")) return [priceEl];
+        if (sel.includes(".btn_blue_steamui")) return [addToAccountLink];
         return [];
       }
-    },
-    Event: class {},
-    setInterval: () => 1,
-    clearInterval: () => {}
-  };
-  sandbox.globalThis = sandbox;
-  sandbox.__FREE_TRACKER__ = mockTracker;
-  sandbox.__EGS_TRACKER__ = mockTracker;
+    };
+    const form = {
+      closest: (sel) => (sel === ".game_area_purchase_game" ? purchaseBlock : null),
+      parentElement: purchaseBlock,
+      submit: () => submitted.push("freelicense_form")
+    };
 
-  vm.runInNewContext(code, sandbox);
-  await new Promise((resolve) => setTimeout(resolve, 25));
+    const mockTracker = makeBaseTracker(reported);
+    const sandbox = {
+      globalThis: {},
+      window: { location: { pathname: "/app/5711280/" } },
+      document: {
+        cookie: "sessionid=abc123",
+        body: { innerText: "Получить Vampire Party" },
+        querySelector: (sel) => {
+          if (sel === "#account_pulldown") return {};
+          if (sel === 'input[name="sessionid"]') return { value: "abc123" };
+          return null;
+        },
+        querySelectorAll: (sel) => {
+          if (sel.includes("freelicense/addfreelicense")) return [form];
+          if (sel.includes(".game_area_purchase_game")) return [purchaseBlock];
+          return [];
+        }
+      },
+      Event: class {},
+      URLSearchParams,
+      fetch: async () => {
+        throw new Error("fetch не должен вызываться для формы addfreelicense");
+      },
+      setInterval: () => 1,
+      clearInterval: () => {}
+    };
+    sandbox.globalThis = sandbox;
+    sandbox.__FREE_TRACKER__ = mockTracker;
+    sandbox.__EGS_TRACKER__ = mockTracker;
 
-  assert.deepEqual(
-    clicked,
-    ["add_to_library"],
-    "Steam должен кликнуть именно span.btn_blue_steamui «Добавить в библиотеку», а не «Загрузить»"
-  );
-  assert.equal(reported[0]?.type, "STEP_UPDATE");
+    vm.runInNewContext(code, sandbox);
+    await new Promise((resolve) => setTimeout(resolve, 30));
 
-  console.log("OK: claim-steam.js выбирает span.btn_blue_steamui «Добавить в библиотеку»");
+    assert.deepEqual(
+      submitted,
+      ["freelicense_form"],
+      "Для -100% акции Steam должна отправляться форма addfreelicense"
+    );
+    assert.deepEqual(
+      clicked,
+      [],
+      "Кнопка с href='javascript:addToCart(...)' НЕ должна кликаться (защита от CSP-ошибки)"
+    );
+    assert.equal(reported[0]?.type, "STEP_UPDATE");
+  }
+
+  // Сценарий 2: бесплатный продукт с AddFreeLicense(429584) -> same-origin POST, успех => CLAIMED
+  {
+    const clicked = [];
+    const fetches = [];
+    const reported = [];
+
+    const priceEl = { innerText: "Бесплатно", textContent: "Бесплатно", getAttribute: () => "" };
+    const downloadLink = {
+      tagName: "A",
+      innerText: "Загрузить",
+      textContent: "Загрузить",
+      getAttribute: (name) =>
+        name === "href"
+          ? "javascript:ShowGotSteamModal('steam://run/1214550', 'SUPER CIRCUIT BREAKERS - PAYNE')"
+          : "",
+      closest: (sel) => (sel === "a" ? downloadLink : null),
+      click: () => clicked.push("download")
+    };
+    const addToLibrarySpan = {
+      tagName: "SPAN",
+      innerText: "Добавить в библиотеку",
+      textContent: "Добавить в библиотеку",
+      getAttribute: (name) => (name === "onclick" ? "AddFreeLicense(429584)" : ""),
+      closest: () => null,
+      click: () => clicked.push("inline_click")
+    };
+    const purchaseBlock = {
+      getAttribute: (name) =>
+        name === "aria-labelledby" ? "game_area_purchase_section_free_1214550" : "",
+      querySelectorAll: (sel) => {
+        if (sel.includes(".game_purchase_price")) return [priceEl];
+        if (sel.includes(".btn_blue_steamui")) return [downloadLink, addToLibrarySpan];
+        return [];
+      }
+    };
+
+    const mockTracker = makeBaseTracker(reported);
+    const sandbox = {
+      globalThis: {},
+      window: { location: { pathname: "/app/1214550/" } },
+      document: {
+        cookie: "sessionid=sess_ok_999",
+        body: { innerText: "Загрузить SUPER CIRCUIT BREAKERS - PAYNE" },
+        querySelector: (sel) => {
+          if (sel === "#account_pulldown") return {};
+          if (sel.includes("#freeGameBtn")) return downloadLink;
+          return null;
+        },
+        querySelectorAll: (sel) => {
+          if (sel.includes(".game_area_purchase_game")) return [purchaseBlock];
+          return [];
+        }
+      },
+      Event: class {},
+      URLSearchParams,
+      fetch: async (url, opts) => {
+        fetches.push({ url, opts });
+        return { ok: true, status: 200, json: async () => ({}) };
+      },
+      setInterval: () => 1,
+      clearInterval: () => {}
+    };
+    sandbox.globalThis = sandbox;
+    sandbox.__FREE_TRACKER__ = mockTracker;
+    sandbox.__EGS_TRACKER__ = mockTracker;
+
+    vm.runInNewContext(code, sandbox);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    assert.equal(fetches.length, 1);
+    assert.equal(fetches[0].url, "https://store.steampowered.com/freelicense/addfreelicense/429584");
+    assert.equal(fetches[0].opts.method, "POST");
+    assert.equal(fetches[0].opts.body, "ajax=true&sessionid=sess_ok_999");
+    assert.deepEqual(clicked, [], "Ни «Загрузить», ни inline onclick не должны кликаться");
+    assert.equal(reported.at(-1)?.type, "CLAIMED");
+  }
+
+  // Сценарий 3: DLC без основной игры (purchaseresultdetail: 24) => MANUAL_REQUIRED
+  {
+    const reported = [];
+    const priceEl = { innerText: "Бесплатно", textContent: "Бесплатно", getAttribute: () => "" };
+    const addToLibrarySpan = {
+      tagName: "SPAN",
+      innerText: "Добавить в библиотеку",
+      textContent: "Добавить в библиотеку",
+      getAttribute: (name) => (name === "onclick" ? "AddFreeLicense(429584)" : ""),
+      closest: () => null,
+      click: () => {}
+    };
+    const purchaseBlock = {
+      getAttribute: (name) =>
+        name === "aria-labelledby" ? "game_area_purchase_section_free_1214550" : "",
+      querySelectorAll: (sel) => {
+        if (sel.includes(".game_purchase_price")) return [priceEl];
+        if (sel.includes(".btn_blue_steamui")) return [addToLibrarySpan];
+        return [];
+      }
+    };
+
+    const mockTracker = makeBaseTracker(reported);
+    const sandbox = {
+      globalThis: {},
+      window: { location: { pathname: "/app/1214550/" } },
+      document: {
+        cookie: "sessionid=sess_dlc",
+        body: { innerText: "Доп. контент" },
+        querySelector: (sel) => (sel === "#account_pulldown" ? {} : null),
+        querySelectorAll: (sel) =>
+          sel.includes(".game_area_purchase_game") ? [purchaseBlock] : []
+      },
+      Event: class {},
+      URLSearchParams,
+      fetch: async () => ({
+        ok: false,
+        status: 400,
+        json: async () => ({ purchaseresultdetail: 24 })
+      }),
+      setInterval: () => 1,
+      clearInterval: () => {}
+    };
+    sandbox.globalThis = sandbox;
+    sandbox.__FREE_TRACKER__ = mockTracker;
+    sandbox.__EGS_TRACKER__ = mockTracker;
+
+    vm.runInNewContext(code, sandbox);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    assert.equal(reported.at(-1)?.type, "MANUAL_REQUIRED");
+    assert.match(reported.at(-1)?.reason || "", /основная игра/i);
+  }
+
+  console.log("OK: claim-steam.js прошёл все 3 сценария (форма freelicense, AddFreeLicense POST, DLC code 24)");
 }
 
 async function testLiveApis() {

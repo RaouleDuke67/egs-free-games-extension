@@ -103,6 +103,109 @@
     return false;
   }
 
+  function isJavascriptHref(el) {
+    if (!el || typeof el.getAttribute !== "function") return false;
+    const href = String(el.getAttribute("href") || "");
+    if (/^\s*javascript:/i.test(href)) return true;
+
+    const parentLink = typeof el.closest === "function" ? el.closest("a") : null;
+    if (parentLink && parentLink !== el && typeof parentLink.getAttribute === "function") {
+      const pHref = String(parentLink.getAttribute("href") || "");
+      if (/^\s*javascript:/i.test(pHref)) return true;
+    }
+    return false;
+  }
+
+  function getSteamSessionId() {
+    const input = document.querySelector('input[name="sessionid"]');
+    if (input && typeof input.value === "string" && input.value.trim()) {
+      return input.value.trim();
+    }
+    const cookieStr = String(document.cookie || "");
+    const m = cookieStr.match(/(?:^|;\s*)sessionid=([^;]+)/);
+    return m && m[1] ? decodeURIComponent(m[1]).trim() : "";
+  }
+
+  function extractAddFreeLicenseSubids(el) {
+    const candidates = [el];
+    if (el && typeof el.closest === "function") {
+      const parent = el.closest("a, [onclick]");
+      if (parent && parent !== el) candidates.push(parent);
+    }
+
+    const found = new Set();
+    for (const node of candidates) {
+      if (!node || typeof node.getAttribute !== "function") continue;
+      const raw = `${node.getAttribute("href") || ""} ${node.getAttribute("onclick") || ""}`;
+      if (!/AddFreeLicense/i.test(raw)) continue;
+
+      const arrayMatch = raw.match(/AddFreeLicense\s*\(\s*\[\s*([\d,\s]+)\s*\]/i);
+      if (arrayMatch && arrayMatch[1]) {
+        for (const part of arrayMatch[1].split(",")) {
+          const id = part.trim();
+          if (/^\d+$/.test(id)) found.add(id);
+        }
+        continue;
+      }
+
+      const singleMatch = raw.match(/AddFreeLicense\s*\(\s*['"]?(\d+)['"]?/i);
+      if (singleMatch && singleMatch[1]) {
+        found.add(singleMatch[1]);
+      }
+    }
+
+    return Array.from(found);
+  }
+
+  async function submitAddFreeLicenseAjax(subids, sessionid) {
+    for (const subid of subids) {
+      const response = await fetch(
+        `https://store.steampowered.com/freelicense/addfreelicense/${encodeURIComponent(subid)}`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "X-Requested-With": "XMLHttpRequest"
+          },
+          body: new URLSearchParams({ ajax: "true", sessionid }).toString()
+        }
+      );
+
+      if (response.ok) continue;
+
+      let data = null;
+      try {
+        data = await response.json();
+      } catch {
+        data = null;
+      }
+
+      if (data && Number(data.purchaseresultdetail) === 9) {
+        return { ok: false, alreadyOwned: true };
+      }
+      if (data && Number(data.purchaseresultdetail) === 24) {
+        return { ok: false, needsBaseGame: true };
+      }
+      return { ok: false, error: `HTTP ${response.status}` };
+    }
+
+    return { ok: true };
+  }
+
+  function submitFormSafely(form) {
+    if (
+      typeof HTMLFormElement !== "undefined" &&
+      form instanceof HTMLFormElement
+    ) {
+      HTMLFormElement.prototype.submit.call(form);
+      return;
+    }
+    if (form && typeof form.submit === "function") {
+      form.submit();
+    }
+  }
+
   function findClaimButtonInBlock(block, selectors) {
     const candidates = Array.from(block.querySelectorAll(selectors)).filter(T.isVisible);
     return (
@@ -135,7 +238,7 @@
         return { error: "nonzero", block };
       }
       const btn = findClaimButtonInBlock(block, STEAM_CLAIM_SELECTORS);
-      if (btn) return { btn, block, kind: "freelicense" };
+      if (btn) return { btn, form, block, kind: "freelicense" };
     }
 
     // 2. Бесплатная игра / DLC с кнопкой «Добавить в библиотеку»
@@ -152,7 +255,7 @@
       if (checkBlockHasNonZeroPrice(block)) continue;
 
       const btn = findClaimButtonInBlock(block, STEAM_CLAIM_SELECTORS);
-      if (btn) return { btn, block, kind: "free_library" };
+      if (btn) return { btn, form: null, block, kind: "free_library" };
     }
 
     return null;
@@ -308,13 +411,86 @@
     }
 
     const btnText = (target.btn.innerText || target.btn.textContent || "Добавить").trim();
-    clickedAdd = true;
-    T.updateBanner(`Steam: нажимаю «${btnText}»…`, "info");
-    await T.reportEvent({
-      type: "STEP_UPDATE",
-      step: `Нажал «${btnText}» в Steam, жду подтверждения…`
-    });
-    target.btn.click();
+
+    // 1) Временная -100% акция с <form action=".../freelicense/addfreelicense/"> —
+    //    отправляем форму напрямую без клика по javascript:addToCart(...) (избегаем CSP-ошибки MV3)
+    if (target.kind === "freelicense" && target.form) {
+      clickedAdd = true;
+      T.updateBanner(`Steam: отправляю бесплатную лицензию («${btnText}»)…`, "info");
+      await T.reportEvent({
+        type: "STEP_UPDATE",
+        step: "Отправляю форму бесплатной лицензии Steam…"
+      });
+      submitFormSafely(target.form);
+      return;
+    }
+
+    // 2) Бесплатная игра/DLC с AddFreeLicense(subid) —
+    //    вызываем тот же same-origin POST, что и main.js Steam (без inline onclick/CSP)
+    const subids = extractAddFreeLicenseSubids(target.btn);
+    if (subids.length > 0) {
+      const sessionid = getSteamSessionId();
+      if (!sessionid) {
+        passiveMode = true;
+        T.updateBanner("Steam: требуется вход в аккаунт.", "warn");
+        await T.reportEvent({ type: "LOGIN_REQUIRED" });
+        return;
+      }
+
+      clickedAdd = true;
+      T.updateBanner(`Steam: добавляю в библиотеку («${btnText}»)…`, "info");
+      await T.reportEvent({
+        type: "STEP_UPDATE",
+        step: `Добавляю бесплатную лицензию Steam (${subids.join(", ")})…`
+      });
+
+      try {
+        const res = await submitAddFreeLicenseAjax(subids, sessionid);
+        if (res.ok) {
+          finished = true;
+          T.updateBanner("Steam: продукт добавлен на аккаунт!", "success");
+          await T.reportEvent({ type: "CLAIMED" });
+        } else if (res.alreadyOwned) {
+          finished = true;
+          T.updateBanner("Steam: продукт уже в библиотеке.", "success");
+          await T.reportEvent({ type: "ALREADY_OWNED" });
+        } else if (res.needsBaseGame) {
+          passiveMode = true;
+          const reason = "В Steam для этого DLC требуется основная игра на аккаунте.";
+          T.updateBanner(reason, "warn");
+          await T.reportEvent({ type: "MANUAL_REQUIRED", reason });
+        } else {
+          passiveMode = true;
+          const reason = "Steam не смог добавить продукт на аккаунт — проверь вкладку вручную.";
+          T.updateBanner(reason, "warn");
+          await T.reportEvent({ type: "MANUAL_REQUIRED", reason });
+        }
+      } catch {
+        passiveMode = true;
+        const reason = "Ошибка запроса к Steam — проверь вкладку вручную.";
+        T.updateBanner(reason, "warn");
+        await T.reportEvent({ type: "MANUAL_REQUIRED", reason });
+      }
+      return;
+    }
+
+    // 3) Обычный клик допустим только если нет javascript: href
+    if (!isJavascriptHref(target.btn)) {
+      clickedAdd = true;
+      T.updateBanner(`Steam: нажимаю «${btnText}»…`, "info");
+      await T.reportEvent({
+        type: "STEP_UPDATE",
+        step: `Нажал «${btnText}» в Steam, жду подтверждения…`
+      });
+      target.btn.click();
+      return;
+    }
+
+    // 4) Нераспознанный inline javascript: URL — не кликаем, чтобы не нарушать CSP MV3
+    passiveMode = true;
+    const reason = "Кнопка Steam использует inline JS — нажми её вручную во вкладке.";
+    T.updateBanner(reason, "warn");
+    await T.reportEvent({ type: "MANUAL_REQUIRED", reason });
   }
 
   async function init() {
