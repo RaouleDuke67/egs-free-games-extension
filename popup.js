@@ -22,6 +22,8 @@ const els = {
   stopClaimBtn: document.getElementById("stopClaimBtn"),
   errorBanner: document.getElementById("errorBanner"),
   warnBanner: document.getElementById("warnBanner"),
+  tipsCard: document.getElementById("tipsCard"),
+  toggleTipsBtn: document.getElementById("toggleTipsBtn"),
   launcherChips: document.getElementById("launcherChips"),
   activeCounter: document.getElementById("activeCounter"),
   upcomingCounter: document.getElementById("upcomingCounter"),
@@ -153,11 +155,24 @@ function renderLauncherSettings(settings) {
     dot.style.background = meta.color;
     nameCell.appendChild(dot);
 
+    const labelWrap = document.createElement("div");
+    labelWrap.className = "setting-item-wrap";
+    labelWrap.style.minWidth = "0";
+
     const label = document.createElement("span");
     label.className = "launcher-label";
     label.textContent = meta.name;
     label.title = meta.name;
-    nameCell.appendChild(label);
+    labelWrap.appendChild(label);
+
+    if (id === "egs") {
+      const hint = document.createElement("div");
+      hint.className = "setting-hint";
+      hint.textContent = "Нужен VPN и регион аккаунта не РФ";
+      labelWrap.appendChild(hint);
+    }
+
+    nameCell.appendChild(labelWrap);
     row.appendChild(nameCell);
 
     const trackCell = document.createElement("label");
@@ -206,6 +221,9 @@ function renderContentTypeSettings(settings) {
   els.contentTypeSettingsList.innerHTML = "";
   for (const typeId of CONTENT_TYPE_ORDER) {
     const meta = CONTENT_TYPES[typeId];
+    const wrap = document.createElement("div");
+    wrap.className = "setting-item-wrap";
+
     const row = document.createElement("label");
     row.className = "setting-row";
 
@@ -224,7 +242,16 @@ function renderContentTypeSettings(settings) {
       });
     });
     row.appendChild(cb);
-    els.contentTypeSettingsList.appendChild(row);
+    wrap.appendChild(row);
+
+    if (typeId === "dlc") {
+      const hint = document.createElement("div");
+      hint.className = "setting-hint";
+      hint.textContent = "В Steam не все дополнения можно забрать — порой нужна основная игра";
+      wrap.appendChild(hint);
+    }
+
+    els.contentTypeSettingsList.appendChild(wrap);
   }
 }
 
@@ -618,6 +645,34 @@ for (const btn of els.tabButtons) {
     }
     els.tabGames.classList.toggle("hidden", target !== "games");
     els.tabSettings.classList.toggle("hidden", target !== "settings");
+  });
+}
+
+// Сворачивание блока напоминалок (по умолчанию открыт)
+const TIPS_STORAGE_KEY = "fg_tips_collapsed";
+function applyTipsState(collapsed) {
+  if (!els.tipsCard || !els.toggleTipsBtn) return;
+  els.tipsCard.classList.toggle("is-collapsed", collapsed);
+  els.toggleTipsBtn.textContent = collapsed ? "Показать" : "Скрыть";
+}
+
+if (els.toggleTipsBtn) {
+  let collapsed = false;
+  try {
+    collapsed = localStorage.getItem(TIPS_STORAGE_KEY) === "1";
+  } catch {
+    collapsed = false;
+  }
+  applyTipsState(collapsed);
+
+  els.toggleTipsBtn.addEventListener("click", () => {
+    const next = !els.tipsCard.classList.contains("is-collapsed");
+    applyTipsState(next);
+    try {
+      localStorage.setItem(TIPS_STORAGE_KEY, next ? "1" : "0");
+    } catch {
+      // ignore storage errors
+    }
   });
 }
 

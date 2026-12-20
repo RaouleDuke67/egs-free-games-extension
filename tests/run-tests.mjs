@@ -624,6 +624,106 @@ function testPriceSafetyGuards() {
   console.log("OK: защитные проверки нулевой цены (price guards) прошли все тесты");
 }
 
+async function testSteamClaimButtonSelection() {
+  const code = fs.readFileSync(path.join(rootDir, "content/claim-steam.js"), "utf8");
+  const clicked = [];
+  const reported = [];
+
+  const priceEl = {
+    innerText: "Бесплатно",
+    textContent: "Бесплатно",
+    getAttribute: () => "",
+    closest: () => null
+  };
+
+  const downloadLink = {
+    tagName: "A",
+    innerText: "Загрузить",
+    textContent: "Загрузить",
+    getAttribute: (name) =>
+      name === "href"
+        ? "javascript:ShowGotSteamModal('steam://run/1214550', 'SUPER CIRCUIT BREAKERS - PAYNE')"
+        : "",
+    closest: (sel) => (sel === "a" ? downloadLink : null),
+    click: () => clicked.push("download")
+  };
+
+  const addToLibrarySpan = {
+    tagName: "SPAN",
+    innerText: "Добавить в библиотеку",
+    textContent: "Добавить в библиотеку",
+    getAttribute: (name) => (name === "onclick" ? "AddFreeLicense(429584)" : ""),
+    closest: () => null,
+    click: () => clicked.push("add_to_library")
+  };
+
+  const purchaseBlock = {
+    getAttribute: (name) =>
+      name === "aria-labelledby" ? "game_area_purchase_section_free_1214550" : "",
+    querySelectorAll: (sel) => {
+      if (sel.includes(".game_purchase_price")) return [priceEl];
+      if (sel.includes(".btn_blue_steamui")) return [downloadLink, addToLibrarySpan];
+      return [];
+    }
+  };
+
+  const mockTracker = {
+    normalizeText: (v) => String(v || "").replace(/\s+/g, " ").trim().toLowerCase(),
+    isVisible: () => true,
+    isStruckThrough: () => false,
+    parsePriceValue: (raw) =>
+      /бесплатно|free/i.test(String(raw || ""))
+        ? { known: true, isZero: true, amount: 0 }
+        : { known: false },
+    detectCaptchaOrChallenge: () => ({ detected: false, reason: "" }),
+    getTabJob: async () => ({
+      active: true,
+      status: "running",
+      launcher: "steam",
+      gameTitle: "SUPER CIRCUIT BREAKERS - PAYNE"
+    }),
+    reportEvent: async (payload) => {
+      reported.push(payload);
+    },
+    updateBanner: () => {}
+  };
+
+  const sandbox = {
+    globalThis: {},
+    window: { location: { pathname: "/app/1214550/" } },
+    document: {
+      body: { innerText: "Загрузить SUPER CIRCUIT BREAKERS - PAYNE" },
+      querySelector: (sel) => {
+        if (sel === "#account_pulldown") return {};
+        if (sel.includes("#freeGameBtn")) return downloadLink;
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        if (sel.includes(".game_area_purchase_game")) return [purchaseBlock];
+        return [];
+      }
+    },
+    Event: class {},
+    setInterval: () => 1,
+    clearInterval: () => {}
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.__FREE_TRACKER__ = mockTracker;
+  sandbox.__EGS_TRACKER__ = mockTracker;
+
+  vm.runInNewContext(code, sandbox);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  assert.deepEqual(
+    clicked,
+    ["add_to_library"],
+    "Steam должен кликнуть именно span.btn_blue_steamui «Добавить в библиотеку», а не «Загрузить»"
+  );
+  assert.equal(reported[0]?.type, "STEP_UPDATE");
+
+  console.log("OK: claim-steam.js выбирает span.btn_blue_steamui «Добавить в библиотеку»");
+}
+
 async function testLiveApis() {
   const egsRes = await fetchFreeGames({ locale: "ru", country: "" });
   assert.ok(Array.isArray(egsRes.active) && Array.isArray(egsRes.upcoming));
@@ -650,5 +750,6 @@ testParserEdgeCases();
 testMultiLauncherProviders();
 await testFetchAllDedupeAndFilters();
 testPriceSafetyGuards();
+await testSteamClaimButtonSelection();
 await testLiveApis();
 console.log("ALL TESTS PASSED");

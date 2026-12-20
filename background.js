@@ -520,7 +520,9 @@ async function handleClaimResult(senderTabId, payload) {
         (payload.type === "NON_ZERO_PRICE"
           ? "Цена не равна 0 — автоматизация остановлена для безопасности."
           : payload.type === "REGION_UNAVAILABLE"
-            ? "Продукт недоступен в регионе аккаунта."
+            ? claimState.currentLauncher === "egs"
+              ? "Игра недоступна в регионе: для EGS включи VPN и используй аккаунт с регионом не РФ."
+              : "Продукт недоступен в регионе аккаунта."
             : "Требуется ручное подтверждение на странице.");
 
       const msg = `«${gameTitle}» (${launcherLabel}): ${reason}`;

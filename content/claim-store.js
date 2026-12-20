@@ -148,9 +148,11 @@
     // 3. Проверка региональной недоступности
     const bodyText = T.normalizeText(document.body?.innerText || "").slice(0, 2500);
     if (UNAVAILABLE_RE.test(bodyText)) {
+      const reason =
+        "Игра недоступна в регионе: для EGS включи VPN и используй аккаунт с регионом не РФ.";
       passiveMode = true;
-      T.updateBanner("Игра недоступна в регионе этого аккаунта.", "warn");
-      await T.reportEvent({ type: "REGION_UNAVAILABLE" });
+      T.updateBanner(reason, "warn");
+      await T.reportEvent({ type: "REGION_UNAVAILABLE", reason });
       return;
     }
 
